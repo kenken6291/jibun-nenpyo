@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import historicalEvents from './data/historicalEvents.json'
 import Editor from './components/Editor.jsx'
 import Timeline from './components/Timeline.jsx'
@@ -7,6 +7,9 @@ import ShareSettingsModal from './components/share/ShareSettingsModal.jsx'
 import SharedListModal from './components/share/SharedListModal.jsx'
 import { ArrowLeft, Eye, Loader2 } from 'lucide-react'
 import { dataApi, shareApi } from './utils/api.js'
+import BgmPlayer from './components/bgm/BgmPlayer.jsx'
+import BgmSettingsModal from './components/bgm/BgmSettingsModal.jsx'
+import { normalizeBgm } from './utils/bgm.js'
 
 const PENDING_VIEW_KEY = 'jibun-nenpyo-pending-view' // main.jsx と同じキー
 
@@ -55,6 +58,13 @@ export default function App({ session, onLogout, onNicknameChanged }) {
   const [viewingLoading, setViewingLoading] = useState(false)
   const [viewingError, setViewingError] = useState('')
 
+  // ---- BGM（v4.9） ----
+  const [bgmSettingsOpen, setBgmSettingsOpen] = useState(false)
+  const [bgmPlayRequest, setBgmPlayRequest] = useState(null)
+  const myBgm = useMemo(() => normalizeBgm(profile.bgm), [profile.bgm])
+  const setMyBgm = useCallback((b) => setProfile(p => ({ ...p, bgm: b })), [])
+  const viewingBgm = useMemo(() => (viewing && viewing.bgm ? normalizeBgm(viewing.bgm) : null), [viewing])
+
   const openSharedTimeline = useCallback(async (item) => {
     setSharedListOpen(false)
     setViewingError('')
@@ -72,6 +82,7 @@ export default function App({ session, onLogout, onNicknameChanged }) {
         profile: res.profile || {},
         entries: res.entries || [],
         updatedAt: res.updatedAt,
+        bgm: res.bgm || null, // 持ち主が「共有相手にもBGMを流す」にしている場合のみ
       })
     } catch {
       setViewingError('通信に失敗しました。時間をおいて再度お試しください。')
@@ -238,7 +249,44 @@ export default function App({ session, onLogout, onNicknameChanged }) {
           onNicknameChanged={onNicknameChanged}
           onOpenShare={() => setShareOpen(true)}
           onOpenShared={() => setSharedListOpen(true)}
+          onOpenBgm={() => setBgmSettingsOpen(true)}
         />
+
+        {bgmSettingsOpen && (
+          <BgmSettingsModal
+            bgm={myBgm}
+            onChange={setMyBgm}
+            onClose={() => setBgmSettingsOpen(false)}
+            onPlay={(trackId) => {
+              if (viewing) return
+              setBgmPlayRequest({ trackId, nonce: Date.now() })
+            }}
+          />
+        )}
+
+        {viewing ? (
+          viewingBgm && viewingBgm.tracks.length > 0 && (
+            <BgmPlayer
+              key={`v-${viewing.ownerId}`}
+              bgm={viewingBgm}
+              editable={false}
+              ownerLabel={`${viewing.ownerNickname || '会員'}さん`}
+              onChangeBgm={() => {}}
+              onOpenSettings={() => {}}
+            />
+          )
+        ) : (
+          !loading && !loadError && (
+            <BgmPlayer
+              key="mine"
+              bgm={myBgm}
+              editable
+              onChangeBgm={setMyBgm}
+              onOpenSettings={() => setBgmSettingsOpen(true)}
+              playRequest={bgmPlayRequest}
+            />
+          )
+        )}
 
         {shareOpen && (
           <ShareSettingsModal

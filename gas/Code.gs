@@ -29,6 +29,10 @@
  *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
  *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
  *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.9: BGM（バックミュージック）機能。曲リスト（YouTube / YouTube Music の曲・再生リスト、
+ *       音声ファイルURL）と再生設定を Users シートの profileJson 内 bgm に保存（列の追加は不要）。
+ *       bgm.share=true のとき、限定共有の閲覧者にも getSharedTimeline で bgm を返す。
+ *       あわせて、プロフィールの誕生日（日）が保存されていなかった不具合を修正。
  * v4.8.2: ドライブ取り込みで「開けませんでした」と誤判定される不具合を修正。
  *         会員のファイルは共有設定を読めない（閲覧者の立場では読めない）ことがあるため、
  *         「管理者以外のファイルで開ける＝共有済み」と判定。管理者自身のファイルのみ共有設定を確認。
@@ -63,7 +67,7 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.8.2';
+const APP_VERSION = '4.9.0';
 const APP_UPDATED = '2026-11-30';
 
 const SHEET_USERS = 'Users';
@@ -135,6 +139,7 @@ const MAX_FILE_BASE64_CHARS = 14000000; // 10MBをBase64化すると約13.4M文�
 const MAX_LINKS_PER_ENTRY = 5;
 const MAX_FILES_PER_ENTRY = 5;
 const MAX_PHOTOS_PER_ENTRY = 20; // v4.6: 1つの出来事に登録できる写真の枚数
+const BGM_MAX_TRACKS = 30;       // v4.9: BGMに登録できる曲数
 
 // v4.8: Googleドライブからの写真取り込み
 const DRIVE_IMPORT_MAX_LIST = 300;                    // フォルダー読み込み時に一覧へ出す最大枚数
@@ -449,7 +454,10 @@ function handleUpdateProfile(body) {
     name: String(profile.name || '').slice(0, 50),
     birthYear: profile.birthYear ? String(profile.birthYear).slice(0, 4) : '',
     birthMonth: profile.birthMonth ? String(profile.birthMonth).slice(0, 2) : '',
+    birthDay: profile.birthDay ? String(profile.birthDay).slice(0, 2) : '',
   };
+  const bgm = sanitizeBgm(profile.bgm);
+  if (bgm) safeProfile.bgm = bgm;
 
   const sheet = getSheet(SHEET_USERS);
   const rowIdx = findUserRow(sheet, session.email);
@@ -1269,6 +1277,44 @@ function handleListSharedWithMe(body) {
   return { success: true, items: items };
 }
 
+// v4.9: BGM設定の検証（YouTubeの動画ID・再生リストID、https の音声URLのみ保存）
+function sanitizeBgm(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const tracks = (Array.isArray(raw.tracks) ? raw.tracks : []).slice(0, BGM_MAX_TRACKS).map(function (t) {
+    t = t || {};
+    const out = {
+      id: String(t.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || Utilities.getUuid().slice(0, 12),
+      kind: String(t.kind || ''),
+      title: String(t.title || '').slice(0, 100),
+    };
+    if (out.kind === 'youtube') {
+      if (!/^[A-Za-z0-9_-]{11}$/.test(String(t.videoId || ''))) return null;
+      out.videoId = String(t.videoId);
+      out.music = !!t.music;
+    } else if (out.kind === 'ytplaylist') {
+      if (!/^[A-Za-z0-9_-]{10,64}$/.test(String(t.listId || ''))) return null;
+      out.listId = String(t.listId);
+      out.music = !!t.music;
+    } else if (out.kind === 'audio') {
+      const u = String(t.url || '');
+      if (!/^https:\/\/[^\s"'<>]{5,500}$/.test(u)) return null;
+      out.url = u;
+    } else {
+      return null;
+    }
+    return out;
+  }).filter(function (t) { return !!t; });
+  let volume = Number(raw.volume);
+  if (!isFinite(volume)) volume = 50;
+  return {
+    tracks: tracks,
+    shuffle: !!raw.shuffle,
+    autoStart: !!raw.autoStart,
+    share: !!raw.share,
+    volume: Math.max(0, Math.min(100, Math.round(volume))),
+  };
+}
+
 function handleGetSharedTimeline(body) {
   const session = requireSession(body.sessionToken);
   if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
@@ -1314,7 +1360,13 @@ function handleGetSharedTimeline(body) {
       };
     });
 
-  return { success: true, ownerNickname: ownerRow.nickname || '', fields: f, profile: profile, entries: entries };
+  // v4.9: 持ち主が「共有相手にもBGMを流す」にしている場合だけBGMを返す
+  const ownerBgm = sanitizeBgm(p.bgm);
+  const bgm = (ownerBgm && ownerBgm.share && ownerBgm.tracks.length > 0)
+    ? { tracks: ownerBgm.tracks, shuffle: ownerBgm.shuffle, autoStart: ownerBgm.autoStart, volume: ownerBgm.volume }
+    : null;
+
+  return { success: true, ownerNickname: ownerRow.nickname || '', fields: f, profile: profile, entries: entries, bgm: bgm };
 }
 
 // ---- 限定共有ユーティリティ ----

@@ -1,8 +1,8 @@
-import { Sun, Moon, Download, Upload, Share2, Users } from 'lucide-react'
+import { Sun, Moon, Download, Upload, Share2, Users, Music } from 'lucide-react'
 import { useRef } from 'react'
 import AccountMenu from './auth/AccountMenu.jsx'
 
-export default function Header({ darkMode, onToggleDark, onExport, onImport, session, onLogout, onNicknameChanged, onOpenShare, onOpenShared }) {
+export default function Header({ darkMode, onToggleDark, onExport, onImport, session, onLogout, onNicknameChanged, onOpenShare, onOpenShared, onOpenBgm }) {
   const fileInputRef = useRef()
 
   return (
@@ -50,6 +50,16 @@ export default function Header({ darkMode, onToggleDark, onExport, onImport, ses
         >
           <Share2 size={14} />
           <span className="hidden sm:inline">共有設定</span>
+        </button>
+
+        <button
+          onClick={onOpenBgm}
+          title="BGM（バックミュージック）の設定"
+          className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-ink-600 dark:text-ink-300
+            hover:bg-ink-100 dark:hover:bg-ink-700 rounded-lg transition-colors"
+        >
+          <Music size={14} />
+          <span className="hidden sm:inline">BGM</span>
         </button>
 
         <div className="w-px h-5 bg-ink-200 dark:bg-ink-700 mx-0.5" />

@@ -152,6 +152,26 @@ GAS側は `Code.gs` を差し替えた後、`setupSheets` を再実行してく�
 
 ---
 
+## v4.9 BGM（バックミュージック）
+
+- ヘッダーの「BGM」または右下のプレーヤーの⚙から、BGMにする曲を登録できます（最大30曲）
+- 対応：YouTube / YouTube Music の曲・再生リスト、mp3などの音声ファイルURL、Googleドライブの音声ファイル（共有リンク）
+- シャッフル、自動再生（最初のタップで開始）、共有相手にもBGMを流す、を設定できます
+- 曲リストはプロフィール（Usersシート profileJson）に保存。列の追加は不要です
+- あわせて、プロフィールの誕生日（日）が保存されていなかった不具合を修正
+
+### 反映ファイル（v4.9）
+
+```
+gas/Code.gs                               ← 上書き
+src/config.js                             ← 上書き（APP_VERSION 4.9.0）
+src/App.jsx                               ← 上書き
+src/components/Header.jsx                 ← 上書き（BGMボタン）
+src/utils/bgm.js                          ← 新規
+src/components/bgm/BgmPlayer.jsx          ← 新規
+src/components/bgm/BgmSettingsModal.jsx   ← 新規
+```
+
 ## v4.8.2 ドライブ取り込みの不具合修正
 
 会員のフォルダーを「開けませんでした」と誤判定していた不具合を修正しました。

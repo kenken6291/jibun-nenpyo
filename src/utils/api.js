@@ -59,6 +59,11 @@ export const dataApi = {
   // PDFファイルのアップロード（Googleドライブ保存）
   uploadFile: (sessionToken, filename, mimeType, base64Data) =>
     callApi('uploadFile', { sessionToken, filename, mimeType, base64Data }),
+  // v4.8: Googleドライブの写真／フォルダーのリンクから画像一覧を取得
+  listDriveImages: (sessionToken, url, includeSubfolders) =>
+    callApi('listDriveImages', { sessionToken, url, includeSubfolders }),
+  // v4.8: 選んだドライブの写真を取り込み（1回最大5枚）
+  importDrivePhotos: (sessionToken, fileIds) => callApi('importDrivePhotos', { sessionToken, fileIds }),
 }
 
 // 年表の限定共有（指定した登録会員だけが閲覧できる）用API

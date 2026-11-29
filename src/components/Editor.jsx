@@ -1,16 +1,18 @@
 import { useState, useEffect } from 'react'
-import { Plus, Pencil, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, Calendar, Video, Image as ImageIcon, X, Loader2, Globe, FileText } from 'lucide-react'
+import { Plus, Pencil, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, Calendar, Video, Image as ImageIcon, X, Loader2, Globe, FileText, HardDrive, Star } from 'lucide-react'
 import { parseVideoUrl } from '../utils/video.js'
 import VideoEmbed from './VideoEmbed.jsx'
 import { resizeImageFile, formatFileSize } from '../utils/imageResize.js'
 import { dataApi } from '../utils/api.js'
 import { linkHost, formatBytes } from './EntryAttachments.jsx'
 import { getEntryPhotos, thumbImageUrl } from './MediaViewer.jsx'
+import DrivePhotoImport from './DrivePhotoImport.jsx'
 
 const MAX_LINKS = 5
 const MAX_FILES = 5
 const MAX_PHOTOS = 20 // 1つの出来事に登録できる写真の枚数（GAS側と揃える）
 const MAX_PDF_BYTES = 10 * 1024 * 1024 // 10MB
+const DRIVE_IMPORT_BATCH = 3 // Googleドライブ取り込みで1回に送る枚数（GAS側の上限は5）
 
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
@@ -44,6 +46,7 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
   const [photoUploading, setPhotoUploading] = useState(false)
   const [photoProgress, setPhotoProgress] = useState({ done: 0, total: 0 })
   const [photoError, setPhotoError] = useState('')
+  const [driveOpen, setDriveOpen] = useState(false)
   const [linkUrl, setLinkUrl] = useState('')
   const [linkTitle, setLinkTitle] = useState('')
   const [linkError, setLinkError] = useState('')
@@ -244,8 +247,57 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
     if (errorsList.length > 0) setPhotoError(errorsList.join('\n'))
   }
 
+  // v4.8: Googleドライブから選んだ写真を取り込み（数枚ずつGASへ送り、縮小コピーを保存）
+  const handleDriveImport = async (items) => {
+    setDriveOpen(false)
+    setPhotoError('')
+    const room = MAX_PHOTOS - form.photos.length
+    if (room <= 0) {
+      setPhotoError(`写真は${MAX_PHOTOS}枚までです`)
+      return
+    }
+    const targets = items.slice(0, room)
+    const errorsList = []
+    if (items.length > room) {
+      errorsList.push(`写真は${MAX_PHOTOS}枚までのため、${items.length - room}枚は追加しませんでした`)
+    }
+    const nameOf = (id) => (targets.find(t => t.id === id) || {}).name || '写真'
+
+    setPhotoUploading(true)
+    setPhotoProgress({ done: 0, total: targets.length })
+    for (let i = 0; i < targets.length; i += DRIVE_IMPORT_BATCH) {
+      const batch = targets.slice(i, i + DRIVE_IMPORT_BATCH)
+      try {
+        const res = await dataApi.importDrivePhotos(session.sessionToken, batch.map(t => t.id))
+        if (res.success) {
+          const added = (res.photos || []).map(p => ({ fileId: p.fileId || '', url: p.url }))
+          if (added.length > 0) setForm(f => ({ ...f, photos: [...f.photos, ...added].slice(0, MAX_PHOTOS) }))
+          ;(res.errors || []).forEach(er => errorsList.push(`${er.name || nameOf(er.id)}：${er.error}`))
+        } else {
+          batch.forEach(t => errorsList.push(`${t.name}：${res.error || '取り込みに失敗しました'}`))
+        }
+      } catch (err) {
+        batch.forEach(t => errorsList.push(`${t.name}：${err.message || '取り込みに失敗しました'}`))
+      }
+      setPhotoProgress({ done: Math.min(i + DRIVE_IMPORT_BATCH, targets.length), total: targets.length })
+    }
+    setPhotoUploading(false)
+    if (errorsList.length > 0) setPhotoError(errorsList.join('\n'))
+  }
+
   const handleRemovePhoto = (idx) => {
     setForm(f => ({ ...f, photos: f.photos.filter((_, i) => i !== idx) }))
+  }
+
+  // v4.8.1: 指定した写真を表紙にする（先頭へ移動。他の写真の順番はそのまま）
+  const handleSetCover = (idx) => {
+    if (idx <= 0) return
+    setForm(f => {
+      if (idx >= f.photos.length) return f
+      const photos = [...f.photos]
+      const [cover] = photos.splice(idx, 1)
+      return { ...f, photos: [cover, ...photos] }
+    })
   }
 
   // 写真の並べ替え（先頭＝表紙）
@@ -458,10 +510,20 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
                         i === 0 ? 'border-indigo-500' : 'border-ink-200 dark:border-ink-600'
                       }`}
                     />
-                    {i === 0 && (
-                      <span className="absolute top-1 left-1 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-600 text-white">
-                        表紙
+                    {i === 0 ? (
+                      <span className="absolute top-1 left-1 flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-600 text-white">
+                        <Star size={9} fill="currentColor" />表紙
                       </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSetCover(i)}
+                        title="この写真を表紙にする"
+                        className="absolute top-1 left-1 flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded
+                          bg-black/55 text-white hover:bg-indigo-600 transition-colors"
+                      >
+                        <Star size={9} />表紙にする
+                      </button>
                     )}
                     <button
                       type="button"
@@ -524,10 +586,29 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
                 />
               </label>
             )}
+            {form.photos.length < MAX_PHOTOS && !photoUploading && (
+              <button
+                type="button"
+                onClick={() => setDriveOpen(true)}
+                className="mt-2 flex items-center justify-center gap-2 w-full px-3 py-2.5 text-sm rounded-lg border border-dashed
+                  border-ink-300 dark:border-ink-600 text-ink-400 dark:text-ink-500 transition-colors
+                  hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400"
+              >
+                <HardDrive size={14} />
+                Googleドライブから追加（フォルダーごとOK）
+              </button>
+            )}
+            <DrivePhotoImport
+              open={driveOpen}
+              onClose={() => setDriveOpen(false)}
+              onImport={handleDriveImport}
+              room={MAX_PHOTOS - form.photos.length}
+              session={session}
+            />
             {photoError && <p className="text-xs text-red-500 mt-1 whitespace-pre-line">{photoError}</p>}
             {errors.photos && <p className="text-xs text-red-500 mt-1">{errors.photos}</p>}
             <p className="text-[11px] text-ink-400 dark:text-ink-500 mt-1 leading-relaxed">
-              最大{MAX_PHOTOS}枚。自動で縮小してGoogleドライブに保存されます。1枚目が年表の表紙になり、クリックするとスライドショーで見られます
+              最大{MAX_PHOTOS}枚。自動で縮小してGoogleドライブに保存されます。「表紙にする」を押した写真が年表の表紙になり、クリックするとスライドショーで見られます
             </p>
           </div>
 

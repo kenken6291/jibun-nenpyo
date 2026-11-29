@@ -24,6 +24,12 @@
  *       一覧は attachmentsJson の photos 配列に保存（列の追加は不要）。
  *       photoUrl 列には1枚目（表紙）のURLを入れるので、旧バージョンの画面とも互換。
  *       写真が1枚だけの旧データは、読み込み時に photos=[photoUrl] として返す。
+ * v4.8: Googleドライブの写真を取り込めるように（写真1枚のリンク／フォルダーのリンク）。
+ *       listDriveImages でフォルダー内の画像一覧（サブフォルダーも可）を返し、
+ *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
+ *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
+ *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.8.1: 編集画面で任意の写真を「表紙にする」で表紙に指定可能に（photos配列の先頭へ移動。サーバー処理の変更なし）。
  *
  * ■ 初回セットアップ手順
  * 1. 新しいGoogleスプレッドシートを作成する
@@ -53,8 +59,8 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.6.0';
-const APP_UPDATED = '2026-11-13';
+const APP_VERSION = '4.8.1';
+const APP_UPDATED = '2026-11-30';
 
 const SHEET_USERS = 'Users';
 const SHEET_SESSIONS = 'Sessions';
@@ -126,6 +132,13 @@ const MAX_LINKS_PER_ENTRY = 5;
 const MAX_FILES_PER_ENTRY = 5;
 const MAX_PHOTOS_PER_ENTRY = 20; // v4.6: 1つの出来事に登録できる写真の枚数
 
+// v4.8: Googleドライブからの写真取り込み
+const DRIVE_IMPORT_MAX_LIST = 300;                    // フォルダー読み込み時に一覧へ出す最大枚数
+const DRIVE_IMPORT_MAX_SUBFOLDER_DEPTH = 3;           // サブフォルダーをたどる深さ
+const DRIVE_IMPORT_MAX_PER_CALL = 5;                  // 1回の取り込みで処理する枚数（タイムアウト防止）
+const DRIVE_IMPORT_MAX_ORIGINAL_BYTES = 10 * 1024 * 1024; // 縮小版が取れない時に元画像をそのまま使う上限
+const DRIVE_IMPORT_THUMB_SIZE = 'w1600-h1600';        // 縮小サイズ（長辺1600px。アップロード時と同じ）
+
 // ==========================================================
 // エントリーポイント
 // ==========================================================
@@ -170,6 +183,10 @@ function doPost(e) {
         return jsonResponse(handleUploadPhoto(body));
       case 'uploadFile':
         return jsonResponse(handleUploadFile(body));
+      case 'listDriveImages':
+        return jsonResponse(handleListDriveImages(body));
+      case 'importDrivePhotos':
+        return jsonResponse(handleImportDrivePhotos(body));
       case 'getShareSettings':
         return jsonResponse(handleGetShareSettings(body));
       case 'saveShareSettings':
@@ -637,6 +654,226 @@ function handleUploadFile(body) {
     console.error(err);
     return { success: false, error: 'ファイルのアップロードに失敗しました' };
   }
+}
+
+// ==========================================================
+// Googleドライブからの写真取り込み（v4.8）
+// 会員自身のGoogleドライブにある写真／フォルダーの「リンク」を受け取り、
+// 縮小コピーを会員の写真フォルダー（jibun-nenpyo-photos/{メール}/）に保存する。
+// GASは管理者アカウントで動くため、会員のドライブを直接は見られない。
+// そのため共有設定「リンクを知っている全員」のものだけを対象にする
+// （管理者アカウントの非公開ファイルを取り込まれないようにする安全策も兼ねる）。
+// ==========================================================
+
+// URL（フォルダー / ファイル / open?id= / ID直貼り）からIDを取り出す
+function extractDriveIdFromUrl(url) {
+  const u = String(url || '').trim();
+  if (/^[A-Za-z0-9_-]{20,100}$/.test(u)) return u;
+  let m = u.match(/\/folders\/([A-Za-z0-9_-]{10,100})/);
+  if (m) return m[1];
+  m = u.match(/\/file\/d\/([A-Za-z0-9_-]{10,100})/);
+  if (m) return m[1];
+  m = u.match(/\/d\/([A-Za-z0-9_-]{10,100})/);
+  if (m) return m[1];
+  m = u.match(/[?&]id=([A-Za-z0-9_-]{10,100})/);
+  return m ? m[1] : '';
+}
+
+function isLinkShared(item) {
+  try {
+    const a = item.getSharingAccess();
+    return a === DriveApp.Access.ANYONE_WITH_LINK || a === DriveApp.Access.ANYONE;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 本人または親フォルダー（数階層まで）が「リンクを知っている全員」で共有されているか
+function isAccessibleByLink(item) {
+  if (isLinkShared(item)) return true;
+  let current = [item];
+  for (let depth = 0; depth < 5 && current.length > 0; depth++) {
+    const next = [];
+    for (let i = 0; i < current.length; i++) {
+      try {
+        const parents = current[i].getParents();
+        while (parents.hasNext()) {
+          const p = parents.next();
+          if (isLinkShared(p)) return true;
+          next.push(p);
+        }
+      } catch (e) { /* 見えない親はスキップ */ }
+    }
+    current = next;
+  }
+  return false;
+}
+
+function isImageMime(mimeType) {
+  return String(mimeType || '').indexOf('image/') === 0;
+}
+
+function collectDriveImages(folder, includeSub, depth, pathLabel, out) {
+  const files = folder.getFiles();
+  while (files.hasNext() && out.length < DRIVE_IMPORT_MAX_LIST) {
+    const f = files.next();
+    let mt = '';
+    try { mt = f.getMimeType(); } catch (e) { continue; }
+    if (!isImageMime(mt)) continue;
+    out.push({ id: f.getId(), name: f.getName(), mimeType: mt, size: f.getSize(), folder: pathLabel });
+  }
+  if (!includeSub || depth >= DRIVE_IMPORT_MAX_SUBFOLDER_DEPTH) return;
+  const subs = folder.getFolders();
+  const subList = [];
+  while (subs.hasNext()) subList.push(subs.next());
+  subList.sort(function (a, b) { return a.getName() < b.getName() ? -1 : a.getName() > b.getName() ? 1 : 0; });
+  for (let i = 0; i < subList.length && out.length < DRIVE_IMPORT_MAX_LIST; i++) {
+    const sub = subList[i];
+    collectDriveImages(sub, true, depth + 1, (pathLabel ? pathLabel + ' / ' : '') + sub.getName(), out);
+  }
+}
+
+// 写真またはフォルダーのリンクから、取り込める画像の一覧を返す
+function handleListDriveImages(body) {
+  const session = requireSession(body.sessionToken);
+  if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+
+  const url = String(body.url || '').trim();
+  if (!url) return { success: false, error: 'GoogleドライブのURLを貼り付けてください' };
+  if (/photos\.google\.com|photos\.app\.goo\.gl/i.test(url)) {
+    return { success: false, error: 'Googleフォトのリンクには対応していません。写真をGoogleドライブのフォルダーに入れてから、そのフォルダーのリンクを貼り付けてください。' };
+  }
+  const id = extractDriveIdFromUrl(url);
+  if (!id) return { success: false, error: 'GoogleドライブのURLを読み取れませんでした。「リンクをコピー」で取得したURLを貼り付けてください。' };
+
+  const notAccessible = { success: false, error: '写真・フォルダーを開けませんでした。Googleドライブの共有設定で「一般的なアクセス」を「リンクを知っている全員」にしてから、もう一度お試しください。' };
+
+  let item = null;
+  let isFolder = false;
+  try {
+    item = DriveApp.getFileById(id);
+    isFolder = item.getMimeType() === MimeType.FOLDER;
+    if (isFolder) item = DriveApp.getFolderById(id);
+  } catch (e) {
+    try {
+      item = DriveApp.getFolderById(id);
+      item.getName();
+      isFolder = true;
+    } catch (e2) {
+      return notAccessible;
+    }
+  }
+  if (!isAccessibleByLink(item)) return notAccessible;
+
+  if (!isFolder) {
+    const mt = item.getMimeType();
+    if (!isImageMime(mt)) return { success: false, error: 'このリンクは画像ファイルではありません（写真または写真の入ったフォルダーのリンクを貼り付けてください）' };
+    return {
+      success: true,
+      kind: 'file',
+      name: item.getName(),
+      items: [{ id: item.getId(), name: item.getName(), mimeType: mt, size: item.getSize(), folder: '' }],
+      truncated: false,
+    };
+  }
+
+  const items = [];
+  collectDriveImages(item, !!body.includeSubfolders, 0, '', items);
+  return {
+    success: true,
+    kind: 'folder',
+    name: item.getName(),
+    items: items,
+    truncated: items.length >= DRIVE_IMPORT_MAX_LIST,
+  };
+}
+
+// 縮小版（長辺1600px・JPEG）を取得。取れなければ元画像（10MBまで）を使う
+function fetchResizedDriveImage(src) {
+  const thumbUrl = 'https://drive.google.com/thumbnail?id=' + src.getId() + '&sz=' + DRIVE_IMPORT_THUMB_SIZE;
+  const attempts = [
+    { muteHttpExceptions: true, followRedirects: true },
+    { muteHttpExceptions: true, followRedirects: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } },
+  ];
+  for (let i = 0; i < attempts.length; i++) {
+    try {
+      const res = UrlFetchApp.fetch(thumbUrl, attempts[i]);
+      const headers = res.getHeaders();
+      const ct = String(headers['Content-Type'] || headers['content-type'] || '').split(';')[0].trim();
+      if (res.getResponseCode() === 200 && isImageMime(ct)) {
+        const blob = res.getBlob();
+        if (blob.getBytes().length > 1000) {
+          blob.setContentType(ct);
+          return blob;
+        }
+      }
+    } catch (e) {
+      console.warn('thumbnail fetch failed: ' + e);
+    }
+  }
+  const mt = src.getMimeType();
+  if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].indexOf(mt) !== -1 && src.getSize() <= DRIVE_IMPORT_MAX_ORIGINAL_BYTES) {
+    return src.getBlob();
+  }
+  return null;
+}
+
+// 選ばれた画像を縮小コピーして会員の写真フォルダーに保存（1回 最大5枚）
+function handleImportDrivePhotos(body) {
+  const session = requireSession(body.sessionToken);
+  if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+
+  const ids = (Array.isArray(body.fileIds) ? body.fileIds : []).slice(0, DRIVE_IMPORT_MAX_PER_CALL);
+  if (ids.length === 0) return { success: false, error: '取り込む写真が選ばれていません' };
+
+  const folder = getOrCreateUserPhotoFolder(session.email);
+  const photos = [];
+  const errors = [];
+
+  ids.forEach(function (rawId) {
+    const id = String(rawId || '');
+    if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) {
+      errors.push({ id: id, name: '', error: '写真のIDが正しくありません' });
+      return;
+    }
+    let src = null;
+    let name = '';
+    try {
+      src = DriveApp.getFileById(id);
+      name = src.getName();
+    } catch (e) {
+      errors.push({ id: id, name: '', error: '写真を開けませんでした（共有設定をご確認ください）' });
+      return;
+    }
+    try {
+      if (!isImageMime(src.getMimeType())) {
+        errors.push({ id: id, name: name, error: '画像ファイルではありません' });
+        return;
+      }
+      if (!isAccessibleByLink(src)) {
+        errors.push({ id: id, name: name, error: '共有設定が「リンクを知っている全員」になっていません' });
+        return;
+      }
+      const blob = fetchResizedDriveImage(src);
+      if (!blob) {
+        errors.push({ id: id, name: name, error: 'この画像は取り込めませんでした（大きすぎるか、未対応の形式です）' });
+        return;
+      }
+      const ext = blob.getContentType() === 'image/png' ? '.png' : blob.getContentType() === 'image/webp' ? '.webp' : '.jpg';
+      blob.setName(String(name).replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 90) + ext);
+
+      const file = folder.createFile(blob);
+      // リンクを知っている全員が閲覧可能に設定（アプリ内で画像を表示するために必要）
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      const fileId = file.getId();
+      photos.push({ sourceId: id, name: name, fileId: fileId, url: drivePhotoUrl(fileId) });
+    } catch (err) {
+      console.error(err);
+      errors.push({ id: id, name: name, error: '取り込みに失敗しました' });
+    }
+  });
+
+  return { success: true, photos: photos, errors: errors };
 }
 
 function getOrCreateUserFileFolder(email) {

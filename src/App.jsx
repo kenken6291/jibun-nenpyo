@@ -254,6 +254,7 @@ export default function App({ session, onLogout, onNicknameChanged }) {
 
         {bgmSettingsOpen && (
           <BgmSettingsModal
+            session={session}
             bgm={myBgm}
             onChange={setMyBgm}
             onClose={() => setBgmSettingsOpen(false)}

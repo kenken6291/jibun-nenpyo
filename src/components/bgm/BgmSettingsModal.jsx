@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
+import BgmBulkAdd from './BgmBulkAdd.jsx'
 import { X, Music, Plus, Trash2, ChevronUp, ChevronDown, Play, Loader2, ExternalLink, Pencil, Check } from 'lucide-react'
 import { parseMusicUrl, fetchYouTubeTitle, newTrackId, trackLabel, trackSourceLabel, trackOpenUrl, BGM_MAX_TRACKS } from '../../utils/bgm.js'
 
 // v4.9: BGMにする曲の登録・並べ替え・設定
-export default function BgmSettingsModal({ bgm, onChange, onClose, onPlay }) {
+export default function BgmSettingsModal({ bgm, onChange, onClose, onPlay, session }) {
   const [url, setUrl] = useState('')
   const [title, setTitle] = useState('')
   const [adding, setAdding] = useState(false)
@@ -13,6 +14,20 @@ export default function BgmSettingsModal({ bgm, onChange, onClose, onPlay }) {
 
   const tracks = bgm.tracks
   const update = (patch) => onChange({ ...bgm, ...patch })
+
+  // まとめて登録（アップロード中に何度も呼ばれるので、最新の状態をrefで持つ）
+  const bgmRef = useRef(bgm)
+  bgmRef.current = bgm
+  const addTracks = (newTracks) => {
+    const cur = bgmRef.current
+    const existing = new Set(cur.tracks.map(t => t.url || t.videoId || t.listId))
+    const fresh = newTracks.filter(t => !existing.has(t.url)).slice(0, Math.max(0, BGM_MAX_TRACKS - cur.tracks.length))
+    if (fresh.length === 0) return 0
+    const next = { ...cur, tracks: [...cur.tracks, ...fresh] }
+    bgmRef.current = next
+    onChange(next)
+    return fresh.length
+  }
 
   const handleAdd = async () => {
     setError('')
@@ -90,6 +105,7 @@ export default function BgmSettingsModal({ bgm, onChange, onClose, onPlay }) {
               曲を開いて「共有」→「コピー（リンクをコピー）」したURLを貼り付けてください。
               YouTube・YouTube Musicの<strong>曲（動画）</strong>と<strong>再生リスト</strong>、
               音声ファイル（mp3など）のURL、Googleドライブの音声ファイルの共有リンクに対応しています。
+              作曲した曲をまとめて登録するときは、下の「まとめて登録する」をお使いください。
             </p>
             <input
               type="url"
@@ -120,6 +136,8 @@ export default function BgmSettingsModal({ bgm, onChange, onClose, onPlay }) {
             </div>
             {error && <p className="text-xs text-red-500">{error}</p>}
           </section>
+
+          <BgmBulkAdd session={session} room={BGM_MAX_TRACKS - tracks.length} onAdd={addTracks} />
 
           {/* 登録済みの曲 */}
           <section className="space-y-1.5">

@@ -152,6 +152,18 @@ GAS側は `Code.gs` を差し替えた後、`setupSheets` を再実行してく�
 
 ---
 
+## v4.9.1 作曲した曲をまとめてBGMに登録
+
+BGMの設定画面の「作曲した曲などを、まとめて登録する」から：
+
+- **Googleドライブのフォルダー**：曲の入ったフォルダーを「リンクを知っている全員」で共有し、リンクを貼り付け →「読み込む」→ 曲を選んで登録（サブフォルダーも可）
+- **パソコン・スマホのファイル**：曲ファイルを複数選択（PCはフォルダーごと選択も可）。1曲15MBまで。
+  Googleドライブの `jibun-nenpyo-audio/{メールアドレス}/` に保存されます
+- 対応形式：mp3 / m4a / aac / wav / ogg / opus / flac など。BGMの登録上限は50曲に拡大
+
+反映ファイル：`gas/Code.gs`、`src/config.js`、`src/utils/api.js`、`src/utils/bgm.js`、`src/App.jsx`、
+`src/components/bgm/BgmSettingsModal.jsx`（上書き）、`src/components/bgm/BgmBulkAdd.jsx`（新規）
+
 ## v4.9 BGM（バックミュージック）
 
 - ヘッダーの「BGM」または右下のプレーヤーの⚙から、BGMにする曲を登録できます（最大30曲）

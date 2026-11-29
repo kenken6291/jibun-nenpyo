@@ -3,7 +3,7 @@
 // YouTube / YouTube Music の動画・再生リスト、音声ファイルのURLに対応
 // ============================================================
 
-export const BGM_MAX_TRACKS = 30 // GAS側の上限と揃える
+export const BGM_MAX_TRACKS = 50 // GAS側の上限と揃える
 
 export const defaultBgm = {
   tracks: [],      // [{ id, kind: 'youtube'|'ytplaylist'|'audio', title, videoId?, listId?, url?, music? }]

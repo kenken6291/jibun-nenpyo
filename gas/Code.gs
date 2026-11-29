@@ -29,6 +29,10 @@
  *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
  *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
  *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.9.1: BGMに作曲した曲などの音声ファイルを複数まとめて登録可能に。
+ *         ・Googleドライブのフォルダーのリンクから一括登録（listDriveImages に mediaType='audio'）
+ *         ・パソコン／スマホのファイル（フォルダーごと選択も可）をアップロード（uploadAudio、1曲15MBまで）
+ *           保存先: jibun-nenpyo-audio/{メールアドレス}/。BGMの登録上限を50曲に拡大。
  * v4.9: BGM（バックミュージック）機能。曲リスト（YouTube / YouTube Music の曲・再生リスト、
  *       音声ファイルURL）と再生設定を Users シートの profileJson 内 bgm に保存（列の追加は不要）。
  *       bgm.share=true のとき、限定共有の閲覧者にも getSharedTimeline で bgm を返す。
@@ -67,7 +71,7 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.9.0';
+const APP_VERSION = '4.9.1';
 const APP_UPDATED = '2026-11-30';
 
 const SHEET_USERS = 'Users';
@@ -139,7 +143,10 @@ const MAX_FILE_BASE64_CHARS = 14000000; // 10MBをBase64化すると約13.4M文�
 const MAX_LINKS_PER_ENTRY = 5;
 const MAX_FILES_PER_ENTRY = 5;
 const MAX_PHOTOS_PER_ENTRY = 20; // v4.6: 1つの出来事に登録できる写真の枚数
-const BGM_MAX_TRACKS = 30;       // v4.9: BGMに登録できる曲数
+const BGM_MAX_TRACKS = 50;       // v4.9: BGMに登録できる曲数（v4.9.1で30→50）
+const AUDIO_DRIVE_FOLDER_NAME = 'jibun-nenpyo-audio'; // v4.9.1: アップロードした曲の保存先
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024;            // 曲ファイルは1件15MBまで
+const MAX_AUDIO_BASE64_CHARS = 20500000;             // 15MBをBase64化すると約20M文字
 
 // v4.8: Googleドライブからの写真取り込み
 const DRIVE_IMPORT_MAX_LIST = 300;                    // フォルダー読み込み時に一覧へ出す最大枚数
@@ -196,6 +203,8 @@ function doPost(e) {
         return jsonResponse(handleListDriveImages(body));
       case 'importDrivePhotos':
         return jsonResponse(handleImportDrivePhotos(body));
+      case 'uploadAudio':
+        return jsonResponse(handleUploadAudio(body));
       case 'getShareSettings':
         return jsonResponse(handleGetShareSettings(body));
       case 'saveShareSettings':
@@ -780,13 +789,22 @@ function isImageMime(mimeType) {
   return String(mimeType || '').indexOf('image/') === 0;
 }
 
-function collectDriveImages(folder, includeSub, depth, pathLabel, out) {
+// v4.9.1: 音声ファイル（作曲した曲など）。Driveでは audio/* 以外の種類になることもあるので拡張子でも判定
+const AUDIO_EXT_RE = /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|wma|webm)$/i;
+function isAudioFile(mimeType, name) {
+  const mt = String(mimeType || '');
+  if (mt.indexOf('audio/') === 0) return true;
+  return AUDIO_EXT_RE.test(String(name || ''));
+}
+
+function collectDriveImages(folder, includeSub, depth, pathLabel, out, matcher) {
+  matcher = matcher || function (mt) { return isImageMime(mt); };
   const files = folder.getFiles();
   while (files.hasNext() && out.length < DRIVE_IMPORT_MAX_LIST) {
     const f = files.next();
     let mt = '';
     try { mt = f.getMimeType(); } catch (e) { continue; }
-    if (!isImageMime(mt)) continue;
+    if (!matcher(mt, f.getName())) continue;
     let rk = '';
     try { rk = f.getResourceKey() || ''; } catch (e) { rk = ''; }
     out.push({ id: f.getId(), resourceKey: rk, name: f.getName(), mimeType: mt, size: f.getSize(), folder: pathLabel });
@@ -798,14 +816,18 @@ function collectDriveImages(folder, includeSub, depth, pathLabel, out) {
   subList.sort(function (a, b) { return a.getName() < b.getName() ? -1 : a.getName() > b.getName() ? 1 : 0; });
   for (let i = 0; i < subList.length && out.length < DRIVE_IMPORT_MAX_LIST; i++) {
     const sub = subList[i];
-    collectDriveImages(sub, true, depth + 1, (pathLabel ? pathLabel + ' / ' : '') + sub.getName(), out);
+    collectDriveImages(sub, true, depth + 1, (pathLabel ? pathLabel + ' / ' : '') + sub.getName(), out, matcher);
   }
 }
 
 // 写真またはフォルダーのリンクから、取り込める画像の一覧を返す
+// v4.9.1: mediaType='audio' のときは音声ファイル（BGM用の作曲した曲など）の一覧を返す
 function handleListDriveImages(body) {
   const session = requireSession(body.sessionToken);
   if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+  const isAudio = body.mediaType === 'audio';
+  const word = isAudio ? '曲' : '写真';
+  const matcher = isAudio ? isAudioFile : function (mt) { return isImageMime(mt); };
 
   const url = String(body.url || '').trim();
   if (!url) return { success: false, error: 'GoogleドライブのURLを貼り付けてください' };
@@ -820,19 +842,23 @@ function handleListDriveImages(body) {
   if (opened.error) {
     return {
       success: false,
-      error: '写真・フォルダーを開けませんでした。Googleドライブの共有設定で「一般的なアクセス」が「リンクを知っている全員」になっているか、URLが正しいか確認してください。',
+      error: word + '・フォルダーを開けませんでした。Googleドライブの共有設定で「一般的なアクセス」が「リンクを知っている全員」になっているか、URLが正しいか確認してください。',
       detail: opened.error,
     };
   }
   const item = opened.item;
   const isFolder = opened.isFolder;
   if (!canImportFromDrive(item)) {
-    return { success: false, error: 'このフォルダー（写真）は共有設定が「制限付き」のままです。「一般的なアクセス」を「リンクを知っている全員」にしてから、もう一度お試しください。' };
+    return { success: false, error: 'このフォルダー（' + word + '）は共有設定が「制限付き」のままです。「一般的なアクセス」を「リンクを知っている全員」にしてから、もう一度お試しください。' };
   }
 
   if (!isFolder) {
     const mt = item.getMimeType();
-    if (!isImageMime(mt)) return { success: false, error: 'このリンクは画像ファイルではありません（写真または写真の入ったフォルダーのリンクを貼り付けてください）' };
+    if (!matcher(mt, item.getName())) {
+      return { success: false, error: isAudio
+        ? 'このリンクは音声ファイルではありません（曲のファイルか、曲の入ったフォルダーのリンクを貼り付けてください）'
+        : 'このリンクは画像ファイルではありません（写真または写真の入ったフォルダーのリンクを貼り付けてください）' };
+    }
     return {
       success: true,
       kind: 'file',
@@ -844,7 +870,7 @@ function handleListDriveImages(body) {
 
   const items = [];
   try {
-    collectDriveImages(item, !!body.includeSubfolders, 0, '', items);
+    collectDriveImages(item, !!body.includeSubfolders, 0, '', items, matcher);
   } catch (e) {
     console.error(e);
     if (items.length === 0) {
@@ -947,6 +973,37 @@ function handleImportDrivePhotos(body) {
   });
 
   return { success: true, photos: photos, errors: errors };
+}
+
+// v4.9.1: BGM用の曲ファイル（作曲した曲など）をアップロードしてDriveに保存
+function handleUploadAudio(body) {
+  const session = requireSession(body.sessionToken);
+  if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+
+  const base64Data = body.base64Data || '';
+  let mimeType = String(body.mimeType || '');
+  const filename = String(body.filename || 'music.mp3').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+  if (!base64Data) return { success: false, error: 'ファイルデータがありません' };
+  if (!isAudioFile(mimeType, filename)) return { success: false, error: '音声ファイル（mp3・m4a・wavなど）のみ登録できます' };
+  if (base64Data.length > MAX_AUDIO_BASE64_CHARS) return { success: false, error: 'ファイルが大きすぎます（1曲15MBまで）' };
+  if (mimeType.indexOf('audio/') !== 0) mimeType = 'audio/mpeg';
+
+  try {
+    const bytes = Utilities.base64Decode(base64Data);
+    if (bytes.length > MAX_AUDIO_BYTES) return { success: false, error: 'ファイルが大きすぎます（1曲15MBまで）' };
+    const rootFolders = DriveApp.getFoldersByName(AUDIO_DRIVE_FOLDER_NAME);
+    const root = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(AUDIO_DRIVE_FOLDER_NAME);
+    const userFolders = root.getFoldersByName(session.email);
+    const folder = userFolders.hasNext() ? userFolders.next() : root.createFolder(session.email);
+    const file = folder.createFile(Utilities.newBlob(bytes, mimeType, filename));
+    // リンクを知っている全員が再生可能（アプリ内で流すために必要）
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    const fileId = file.getId();
+    return { success: true, fileId: fileId, url: 'https://drive.google.com/uc?export=download&id=' + fileId, size: bytes.length };
+  } catch (err) {
+    console.error(err);
+    return { success: false, error: '曲のアップロードに失敗しました' };
+  }
 }
 
 function getOrCreateUserFileFolder(email) {

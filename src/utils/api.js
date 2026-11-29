@@ -65,6 +65,8 @@ export const dataApi = {
   // v4.9.1: BGM用の曲ファイルをアップロード（1曲15MBまで）
   uploadAudio: (sessionToken, filename, mimeType, base64Data) =>
     callApi('uploadAudio', { sessionToken, filename, mimeType, base64Data }),
+  // v4.9.2: Googleドライブの曲データを取得（BGM再生用）
+  getAudio: (sessionToken, fileId, resourceKey) => callApi('getAudio', { sessionToken, fileId, resourceKey }),
   // v4.8: 選んだドライブの写真を取り込み（1回最大5枚）
   importDrivePhotos: (sessionToken, fileIds) => callApi('importDrivePhotos', { sessionToken, fileIds }),
 }

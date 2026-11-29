@@ -274,6 +274,7 @@ export default function App({ session, onLogout, onNicknameChanged }) {
               ownerLabel={`${viewing.ownerNickname || '会員'}さん`}
               onChangeBgm={() => {}}
               onOpenSettings={() => {}}
+              getAudio={(id, rk) => dataApi.getAudio(session.sessionToken, id, rk)}
             />
           )
         ) : (
@@ -285,6 +286,7 @@ export default function App({ session, onLogout, onNicknameChanged }) {
               onChangeBgm={setMyBgm}
               onOpenSettings={() => setBgmSettingsOpen(true)}
               playRequest={bgmPlayRequest}
+              getAudio={(id, rk) => dataApi.getAudio(session.sessionToken, id, rk)}
             />
           )
         )}

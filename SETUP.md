@@ -152,6 +152,12 @@ GAS側は `Code.gs` を差し替えた後、`setupSheets` を再実行してく�
 
 ---
 
+## v4.9.2 ドライブの曲が再生できない不具合を修正
+
+ブラウザがGoogleドライブのダウンロード用リンクを直接再生できないため、GAS（getAudio）で曲データを受け取り
+画面側で再生する方式に変更しました。初回は曲の読み込みに数秒かかります（次の曲は先読みします）。
+反映：`gas/Code.gs`、`src/config.js`、`src/utils/api.js`、`src/utils/bgm.js`、`src/App.jsx`、`src/components/bgm/BgmPlayer.jsx`
+
 ## v4.9.1 作曲した曲をまとめてBGMに登録
 
 BGMの設定画面の「作曲した曲などを、まとめて登録する」から：

@@ -29,6 +29,8 @@
  *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
  *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
  *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.9.2: Googleドライブの曲が再生できない不具合を修正。ブラウザはドライブのダウンロード用リンクを
+ *         直接再生できないことがあるため、getAudio で曲データを返し、画面側で再生する方式に変更。
  * v4.9.1: BGMに作曲した曲などの音声ファイルを複数まとめて登録可能に。
  *         ・Googleドライブのフォルダーのリンクから一括登録（listDriveImages に mediaType='audio'）
  *         ・パソコン／スマホのファイル（フォルダーごと選択も可）をアップロード（uploadAudio、1曲15MBまで）
@@ -71,7 +73,7 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.9.1';
+const APP_VERSION = '4.9.2';
 const APP_UPDATED = '2026-11-30';
 
 const SHEET_USERS = 'Users';
@@ -147,6 +149,7 @@ const BGM_MAX_TRACKS = 50;       // v4.9: BGMに登録できる曲数（v4.9.1�
 const AUDIO_DRIVE_FOLDER_NAME = 'jibun-nenpyo-audio'; // v4.9.1: アップロードした曲の保存先
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;            // 曲ファイルは1件15MBまで
 const MAX_AUDIO_BASE64_CHARS = 20500000;             // 15MBをBase64化すると約20M文字
+const MAX_AUDIO_STREAM_BYTES = 30 * 1024 * 1024;     // v4.9.2: getAudioで返せる曲の上限（ドライブのフォルダーから登録した曲用）
 
 // v4.8: Googleドライブからの写真取り込み
 const DRIVE_IMPORT_MAX_LIST = 300;                    // フォルダー読み込み時に一覧へ出す最大枚数
@@ -205,6 +208,8 @@ function doPost(e) {
         return jsonResponse(handleImportDrivePhotos(body));
       case 'uploadAudio':
         return jsonResponse(handleUploadAudio(body));
+      case 'getAudio':
+        return jsonResponse(handleGetAudio(body));
       case 'getShareSettings':
         return jsonResponse(handleGetShareSettings(body));
       case 'saveShareSettings':
@@ -1003,6 +1008,39 @@ function handleUploadAudio(body) {
   } catch (err) {
     console.error(err);
     return { success: false, error: '曲のアップロードに失敗しました' };
+  }
+}
+
+// v4.9.2: Googleドライブの曲データを返す（ブラウザがドライブのリンクを直接再生できないため、GAS経由で渡す）
+function handleGetAudio(body) {
+  const session = requireSession(body.sessionToken);
+  if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+
+  const id = String(body.fileId || '');
+  const resourceKey = String(body.resourceKey || '');
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(id) || !/^[A-Za-z0-9_-]{0,200}$/.test(resourceKey)) {
+    return { success: false, error: '曲の指定が正しくありません' };
+  }
+  let file;
+  try {
+    file = openDriveFile(id, resourceKey);
+  } catch (e) {
+    return { success: false, error: '曲のファイルを開けませんでした（削除されたか、共有が「制限付き」に戻された可能性があります）' };
+  }
+  try {
+    if (!isAudioFile(file.getMimeType(), file.getName())) return { success: false, error: '音声ファイルではありません' };
+    if (!canImportFromDrive(file)) return { success: false, error: '曲のファイルの共有設定が「制限付き」になっています' };
+    if (file.getSize() > MAX_AUDIO_STREAM_BYTES) return { success: false, error: '曲のファイルが大きすぎます（30MBまで）' };
+    const blob = file.getBlob();
+    let mimeType = blob.getContentType() || file.getMimeType() || '';
+    if (mimeType.indexOf('audio/') !== 0) {
+      const ext = (String(file.getName()).match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase();
+      mimeType = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', webm: 'audio/webm' }[ext] || 'audio/mpeg';
+    }
+    return { success: true, mimeType: mimeType, base64Data: Utilities.base64Encode(blob.getBytes()) };
+  } catch (err) {
+    console.error(err);
+    return { success: false, error: '曲の読み込みに失敗しました' };
   }
 }
 

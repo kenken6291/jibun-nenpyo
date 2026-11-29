@@ -150,3 +150,60 @@ export function loadYouTubeApi() {
   })
   return ytApiPromise
 }
+
+// ============================================================
+// v4.9.2: Googleドライブの曲の再生
+// ブラウザはドライブのダウンロード用リンク（uc?export=download）を直接再生できないことがあるため、
+// GAS経由で曲データを受け取り、ブラウザ内のURL（blob:）にして再生する。
+// ============================================================
+
+// ドライブの曲なら { id, resourceKey } を返す
+export function driveAudioRef(url) {
+  try {
+    const u = new URL(url)
+    if (!/(^|\.)drive\.google\.com$|(^|\.)drive\.usercontent\.google\.com$|(^|\.)docs\.google\.com$/.test(u.hostname)) return null
+    const id = u.searchParams.get('id') || (u.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,100})/) || [])[1]
+    if (!id || !/^[A-Za-z0-9_-]{10,100}$/.test(id)) return null
+    return { id, resourceKey: u.searchParams.get('resourcekey') || '' }
+  } catch {
+    return null
+  }
+}
+
+const AUDIO_CACHE_MAX = 5
+const audioCache = new Map() // url -> Promise<blobUrl>
+
+function base64ToBlobUrl(base64, mimeType) {
+  const bin = atob(base64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType || 'audio/mpeg' }))
+}
+
+// 再生に使うURLを返す（ドライブの曲はGAS経由で取得してキャッシュ。それ以外はそのまま）
+export function resolveAudioSrc(track, getAudio) {
+  const ref = driveAudioRef(track.url)
+  if (!ref) return Promise.resolve(track.url)
+  if (audioCache.has(track.url)) {
+    const p = audioCache.get(track.url)
+    audioCache.delete(track.url) // 最近使ったものを後ろへ
+    audioCache.set(track.url, p)
+    return p
+  }
+  const p = getAudio(ref.id, ref.resourceKey).then(res => {
+    if (!res || !res.success) throw new Error(res && res.error ? res.error : '曲を読み込めませんでした')
+    return base64ToBlobUrl(res.base64Data, res.mimeType)
+  })
+  p.catch(() => audioCache.delete(track.url))
+  audioCache.set(track.url, p)
+  // 古いものから解放
+  while (audioCache.size > AUDIO_CACHE_MAX) {
+    const [oldKey, oldP] = audioCache.entries().next().value
+    audioCache.delete(oldKey)
+    oldP.then(u => { if (u.startsWith('blob:')) URL.revokeObjectURL(u) }).catch(() => {})
+  }
+  return p
+}
+
+// iPhone等で、タップした瞬間に音声プレーヤーを「再生許可済み」にしておくための無音データ
+export const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA='

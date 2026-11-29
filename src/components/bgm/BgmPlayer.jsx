@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Music, Play, Pause, SkipForward, SkipBack, Shuffle, Volume2, VolumeX, Settings, ChevronDown, ChevronUp, X, ExternalLink } from 'lucide-react'
-import { loadYouTubeApi, trackLabel, trackSourceLabel, trackOpenUrl } from '../../utils/bgm.js'
+import { loadYouTubeApi, trackLabel, trackSourceLabel, trackOpenUrl, resolveAudioSrc, driveAudioRef, SILENT_WAV } from '../../utils/bgm.js'
 
 // v4.9: 画面の右下に常駐するBGMプレーヤー
 // YouTube / YouTube Music は IFrame Player、音声ファイルは <audio> で再生する。
 // YouTubeの規約上、再生中は小さな動画画面を表示したままにしています。
-export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOpenSettings, playRequest }) {
+export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOpenSettings, playRequest, getAudio }) {
   const tracks = bgm.tracks
   const [open, setOpen] = useState(false)
   const [started, setStarted] = useState(false)
@@ -13,6 +13,8 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
   const [idx, setIdx] = useState(0)
   const [nowTitle, setNowTitle] = useState('')
   const [message, setMessage] = useState('')
+  const [loadingAudio, setLoadingAudio] = useState(false)
+  const playSeqRef = useRef(0) // 曲を素早く切り替えたとき、古い読み込み結果を捨てるための番号
   const [volume, setVolume] = useState(bgm.volume)
   const [muted, setMuted] = useState(false)
   const [shuffle, setShuffle] = useState(bgm.shuffle)
@@ -78,11 +80,35 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
     setNowTitle('')
     const vol = stateRef.current.muted ? 0 : stateRef.current.volume
 
+    const seq = ++playSeqRef.current
     if (track.kind === 'audio') {
       stopYouTube()
       if (!audioRef.current) audioRef.current = new Audio()
       const a = audioRef.current
-      a.src = track.url
+      a.onended = null
+      a.onerror = null
+      a.onplay = null
+      a.onpause = null
+      const isDrive = !!driveAudioRef(track.url)
+      if (isDrive) {
+        // タップした瞬間に無音を再生して「再生許可」を得ておく（iPhone対策）。曲の読み込みはそのあと
+        try { a.src = SILENT_WAV; a.play().catch(() => {}) } catch { /* noop */ }
+        setLoadingAudio(true)
+        setPlaying(false)
+      }
+      let src
+      try {
+        src = await resolveAudioSrc(track, getAudio)
+      } catch (err) {
+        if (seq !== playSeqRef.current) return
+        setLoadingAudio(false)
+        flash(`「${trackLabel(track)}」：${err.message}`)
+        handleTrackError(i, true)
+        return
+      }
+      if (seq !== playSeqRef.current) return // 読み込み中に別の曲が選ばれた
+      setLoadingAudio(false)
+      a.src = src
       a.volume = vol / 100
       a.onended = () => {
         const cur = stateRef.current
@@ -93,8 +119,10 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
       a.onpause = () => setPlaying(false)
       try {
         await a.play()
-      } catch {
-        flash('再生できませんでした。▶ をもう一度押してください')
+        prefetchNext(i)
+      } catch (err) {
+        if (err && err.name === 'NotAllowedError') flash('ブラウザが自動再生を止めました。▶ をもう一度押してください')
+        else handleTrackError(i)
       }
       return
     }
@@ -168,22 +196,38 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flash, nextIndex])
 
+  // 次の曲がドライブの曲なら、先に読み込んでおく（曲間の待ち時間を減らす）
+  const prefetchNext = (i) => {
+    const t = stateRef.current.tracks
+    if (t.length <= 1 || stateRef.current.shuffle) return
+    const next = t[(i + 1) % t.length]
+    if (next && next.kind === 'audio' && driveAudioRef(next.url)) {
+      setTimeout(() => { resolveAudioSrc(next, getAudio).catch(() => {}) }, 3000)
+    }
+  }
+
   // 再生できない曲（埋め込み禁止など）は飛ばす。全部ダメなら止める
-  const handleTrackError = (i) => {
+  const handleTrackError = (i, quiet) => {
     const t = stateRef.current.tracks
     const tr = t[i]
     errorCountRef.current += 1
     setPlaying(false)
     if (errorCountRef.current >= Math.max(1, t.length)) {
+      if (quiet) { errorCountRef.current = 0; return }
       flash(`「${tr ? trackLabel(tr) : '曲'}」を再生できませんでした。YouTube側で埋め込み再生が許可されていない曲の可能性があります`)
       errorCountRef.current = 0
       return
     }
-    flash(`「${tr ? trackLabel(tr) : '曲'}」は再生できないため、次の曲にしました（埋め込み再生が許可されていない曲など）`)
+    if (!quiet) {
+      flash(tr && tr.kind === 'audio'
+        ? `「${trackLabel(tr)}」は再生できない形式のため、次の曲にしました`
+        : `「${tr ? trackLabel(tr) : '曲'}」は再生できないため、次の曲にしました（埋め込み再生が許可されていない曲など）`)
+    }
     setTimeout(() => playTrack(nextIndex(i)), 800)
   }
 
   const togglePlay = () => {
+    if (loadingAudio) return
     if (tracks.length === 0) {
       if (editable) onOpenSettings()
       return
@@ -295,7 +339,7 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
                   {ownerLabel ? `${ownerLabel}のBGM` : 'BGM'}{current ? `・${trackSourceLabel(current)}` : ''}
                 </p>
                 <p className="text-sm font-medium text-ink-800 dark:text-ink-100 truncate" title={title}>
-                  {title || (tracks.length ? '▶ を押すと再生します' : '曲が登録されていません')}
+                  {loadingAudio ? '曲を読み込み中…' : (title || (tracks.length ? '▶ を押すと再生します' : '曲が登録されていません'))}
                 </p>
               </div>
               <button type="button" onClick={() => setOpen(false)} title="小さくする" className="p-1 rounded text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-700">
@@ -313,7 +357,7 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
               </button>
               <button type="button" onClick={togglePlay} title={playing ? '一時停止' : '再生'}
                 className="w-11 h-11 flex items-center justify-center rounded-full bg-indigo-600 text-white hover:bg-indigo-700 shadow">
-                {playing ? <Pause size={20} /> : <Play size={20} className="ml-0.5" />}
+                {loadingAudio ? <span className="w-5 h-5 border-2 border-white/40 border-t-white rounded-full animate-spin" /> : playing ? <Pause size={20} /> : <Play size={20} className="ml-0.5" />}
               </button>
               <button type="button" onClick={goNext} disabled={!tracks.length} title="次の曲" className="p-1.5 rounded-full text-ink-600 dark:text-ink-300 hover:bg-ink-100 dark:hover:bg-ink-700 disabled:opacity-40">
                 <SkipForward size={18} />
@@ -373,7 +417,7 @@ export default function BgmPlayer({ bgm, editable, ownerLabel, onChangeBgm, onOp
             </button>
             <button type="button" onClick={togglePlay} title={playing ? '一時停止' : '再生'}
               className="w-8 h-8 flex items-center justify-center rounded-full bg-indigo-600 text-white hover:bg-indigo-700">
-              {playing ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
+              {loadingAudio ? <span className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" /> : playing ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
             </button>
             {started && tracks.length > 1 && (
               <button type="button" onClick={goNext} title="次の曲" className="p-1.5 rounded-full text-ink-500 hover:bg-ink-100 dark:hover:bg-ink-700">

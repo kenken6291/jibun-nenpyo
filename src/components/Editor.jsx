@@ -268,7 +268,7 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
     for (let i = 0; i < targets.length; i += DRIVE_IMPORT_BATCH) {
       const batch = targets.slice(i, i + DRIVE_IMPORT_BATCH)
       try {
-        const res = await dataApi.importDrivePhotos(session.sessionToken, batch.map(t => t.id))
+        const res = await dataApi.importDrivePhotos(session.sessionToken, batch.map(t => ({ id: t.id, resourceKey: t.resourceKey || '' })))
         if (res.success) {
           const added = (res.photos || []).map(p => ({ fileId: p.fileId || '', url: p.url }))
           if (added.length > 0) setForm(f => ({ ...f, photos: [...f.photos, ...added].slice(0, MAX_PHOTOS) }))

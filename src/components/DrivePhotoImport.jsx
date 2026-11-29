@@ -40,7 +40,7 @@ export default function DrivePhotoImport({ open, onClose, onImport, room, sessio
     try {
       const res = await dataApi.listDriveImages(session.sessionToken, u, includeSub)
       if (!res.success) {
-        setError(res.error || '読み込みに失敗しました')
+        setError((res.error || '読み込みに失敗しました') + (res.detail ? `\n（詳細：${res.detail}）` : ''))
         return
       }
       if (!res.items || res.items.length === 0) {

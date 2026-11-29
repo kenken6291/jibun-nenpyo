@@ -29,6 +29,10 @@
  *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
  *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
  *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.8.2: ドライブ取り込みで「開けませんでした」と誤判定される不具合を修正。
+ *         会員のファイルは共有設定を読めない（閲覧者の立場では読めない）ことがあるため、
+ *         「管理者以外のファイルで開ける＝共有済み」と判定。管理者自身のファイルのみ共有設定を確認。
+ *         resourcekey付きの古い共有リンクにも対応。
  * v4.8.1: 編集画面で任意の写真を「表紙にする」で表紙に指定可能に（photos配列の先頭へ移動。サーバー処理の変更なし）。
  *
  * ■ 初回セットアップ手順
@@ -59,7 +63,7 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.8.1';
+const APP_VERSION = '4.8.2';
 const APP_UPDATED = '2026-11-30';
 
 const SHEET_USERS = 'Users';
@@ -709,6 +713,61 @@ function isAccessibleByLink(item) {
   return false;
 }
 
+// URLの resourcekey=…（2021年以前に共有されたファイルに付くことがある）
+function extractResourceKeyFromUrl(url) {
+  const m = String(url || '').match(/[?&]resourcekey=([A-Za-z0-9_-]{5,200})/i);
+  return m ? m[1] : '';
+}
+
+// v4.8.2: 取り込んでよいか判定
+// ・会員など「管理者以外」のファイル … 管理者アカウントで開けた時点で共有されているのでOK
+//   （閲覧者の立場では共有設定そのものを読めないことが多く、v4.8.0ではここで誤って弾いていた）
+// ・管理者アカウント自身のファイル … 「リンクを知っている全員」で共有されているものだけOK
+//   （管理者の非公開ファイルを他の会員に取り込まれないようにするため）
+function canImportFromDrive(item) {
+  let me = '';
+  try { me = Session.getEffectiveUser().getEmail(); } catch (e) { me = ''; }
+  if (!me) return isAccessibleByLink(item);
+  let ownerEmail = '';
+  try {
+    const owner = item.getOwner();
+    ownerEmail = owner ? owner.getEmail() : '';
+  } catch (e) {
+    ownerEmail = '';
+  }
+  if (ownerEmail && ownerEmail.toLowerCase() === me.toLowerCase()) return isAccessibleByLink(item);
+  return true;
+}
+
+function openDriveFile(id, resourceKey) {
+  return resourceKey ? DriveApp.getFileByIdAndResourceKey(id, resourceKey) : DriveApp.getFileById(id);
+}
+
+function openDriveFolder(id, resourceKey) {
+  return resourceKey ? DriveApp.getFolderByIdAndResourceKey(id, resourceKey) : DriveApp.getFolderById(id);
+}
+
+// IDから写真またはフォルダーを開く。開けなければ { error } を返す
+function openDriveItem(id, resourceKey) {
+  const errors = [];
+  try {
+    const f = openDriveFile(id, resourceKey);
+    if (f.getMimeType() === MimeType.FOLDER) return { item: openDriveFolder(id, resourceKey), isFolder: true };
+    return { item: f, isFolder: false };
+  } catch (e) {
+    errors.push(String(e && e.message || e));
+  }
+  try {
+    const folder = openDriveFolder(id, resourceKey);
+    folder.getName();
+    return { item: folder, isFolder: true };
+  } catch (e) {
+    errors.push(String(e && e.message || e));
+  }
+  console.warn('openDriveItem failed: ' + id + ' / ' + errors.join(' | '));
+  return { error: errors.join(' | ').slice(0, 200) };
+}
+
 function isImageMime(mimeType) {
   return String(mimeType || '').indexOf('image/') === 0;
 }
@@ -720,7 +779,9 @@ function collectDriveImages(folder, includeSub, depth, pathLabel, out) {
     let mt = '';
     try { mt = f.getMimeType(); } catch (e) { continue; }
     if (!isImageMime(mt)) continue;
-    out.push({ id: f.getId(), name: f.getName(), mimeType: mt, size: f.getSize(), folder: pathLabel });
+    let rk = '';
+    try { rk = f.getResourceKey() || ''; } catch (e) { rk = ''; }
+    out.push({ id: f.getId(), resourceKey: rk, name: f.getName(), mimeType: mt, size: f.getSize(), folder: pathLabel });
   }
   if (!includeSub || depth >= DRIVE_IMPORT_MAX_SUBFOLDER_DEPTH) return;
   const subs = folder.getFolders();
@@ -746,24 +807,20 @@ function handleListDriveImages(body) {
   const id = extractDriveIdFromUrl(url);
   if (!id) return { success: false, error: 'GoogleドライブのURLを読み取れませんでした。「リンクをコピー」で取得したURLを貼り付けてください。' };
 
-  const notAccessible = { success: false, error: '写真・フォルダーを開けませんでした。Googleドライブの共有設定で「一般的なアクセス」を「リンクを知っている全員」にしてから、もう一度お試しください。' };
-
-  let item = null;
-  let isFolder = false;
-  try {
-    item = DriveApp.getFileById(id);
-    isFolder = item.getMimeType() === MimeType.FOLDER;
-    if (isFolder) item = DriveApp.getFolderById(id);
-  } catch (e) {
-    try {
-      item = DriveApp.getFolderById(id);
-      item.getName();
-      isFolder = true;
-    } catch (e2) {
-      return notAccessible;
-    }
+  const resourceKey = extractResourceKeyFromUrl(url);
+  const opened = openDriveItem(id, resourceKey);
+  if (opened.error) {
+    return {
+      success: false,
+      error: '写真・フォルダーを開けませんでした。Googleドライブの共有設定で「一般的なアクセス」が「リンクを知っている全員」になっているか、URLが正しいか確認してください。',
+      detail: opened.error,
+    };
   }
-  if (!isAccessibleByLink(item)) return notAccessible;
+  const item = opened.item;
+  const isFolder = opened.isFolder;
+  if (!canImportFromDrive(item)) {
+    return { success: false, error: 'このフォルダー（写真）は共有設定が「制限付き」のままです。「一般的なアクセス」を「リンクを知っている全員」にしてから、もう一度お試しください。' };
+  }
 
   if (!isFolder) {
     const mt = item.getMimeType();
@@ -772,13 +829,20 @@ function handleListDriveImages(body) {
       success: true,
       kind: 'file',
       name: item.getName(),
-      items: [{ id: item.getId(), name: item.getName(), mimeType: mt, size: item.getSize(), folder: '' }],
+      items: [{ id: item.getId(), resourceKey: resourceKey, name: item.getName(), mimeType: mt, size: item.getSize(), folder: '' }],
       truncated: false,
     };
   }
 
   const items = [];
-  collectDriveImages(item, !!body.includeSubfolders, 0, '', items);
+  try {
+    collectDriveImages(item, !!body.includeSubfolders, 0, '', items);
+  } catch (e) {
+    console.error(e);
+    if (items.length === 0) {
+      return { success: false, error: 'フォルダーの中身を読み込めませんでした。時間をおいて再度お試しください。', detail: String(e && e.message || e).slice(0, 200) };
+    }
+  }
   return {
     success: true,
     kind: 'folder',
@@ -830,8 +894,9 @@ function handleImportDrivePhotos(body) {
   const photos = [];
   const errors = [];
 
-  ids.forEach(function (rawId) {
-    const id = String(rawId || '');
+  ids.forEach(function (raw) {
+    const id = String((raw && typeof raw === 'object') ? raw.id || '' : raw || '');
+    const resourceKey = String((raw && typeof raw === 'object') ? raw.resourceKey || '' : '');
     if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) {
       errors.push({ id: id, name: '', error: '写真のIDが正しくありません' });
       return;
@@ -839,7 +904,7 @@ function handleImportDrivePhotos(body) {
     let src = null;
     let name = '';
     try {
-      src = DriveApp.getFileById(id);
+      src = openDriveFile(id, /^[A-Za-z0-9_-]{0,200}$/.test(resourceKey) ? resourceKey : '');
       name = src.getName();
     } catch (e) {
       errors.push({ id: id, name: '', error: '写真を開けませんでした（共有設定をご確認ください）' });
@@ -850,7 +915,7 @@ function handleImportDrivePhotos(body) {
         errors.push({ id: id, name: name, error: '画像ファイルではありません' });
         return;
       }
-      if (!isAccessibleByLink(src)) {
+      if (!canImportFromDrive(src)) {
         errors.push({ id: id, name: name, error: '共有設定が「リンクを知っている全員」になっていません' });
         return;
       }

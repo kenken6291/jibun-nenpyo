@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Play, Pause, ChevronLeft, ChevronRight, Images, Gauge, Shuffle, ArrowDownWideNarrow, ArrowUpWideNarrow } from 'lucide-react'
+import { X, Play, Pause, ChevronLeft, ChevronRight, Images, Gauge, Shuffle, ArrowDownWideNarrow, ArrowUpWideNarrow, Maximize, Minimize } from 'lucide-react'
 import { getEntryPhotos, thumbImageUrl } from './MediaViewer.jsx'
 
 // ============================================================
@@ -23,6 +23,20 @@ const ORDERS = [
 ]
 const PREFS_KEY = 'jibun-nenpyo-life-slideshow'
 const PRELOAD_AHEAD = 2
+
+// v4.10.2: 全画面（ブラウザのフルスクリーン）。iPhoneのSafariなど未対応の環境ではボタンを出さない
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null
+const fsSupported = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled)
+function enterFullscreen(el) {
+  const fn = el.requestFullscreen || el.webkitRequestFullscreen
+  if (!fn) return Promise.resolve()
+  try { return Promise.resolve(fn.call(el)).catch(() => {}) } catch { return Promise.resolve() }
+}
+function exitFullscreen() {
+  if (!fsElement()) return
+  const fn = document.exitFullscreen || document.webkitExitFullscreen
+  try { if (fn) Promise.resolve(fn.call(document)).catch(() => {}) } catch { /* noop */ }
+}
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {} } catch { return {} }
@@ -96,6 +110,8 @@ function SetupDialog({ photos, onStart, onClose }) {
   const [speed, setSpeed] = useState(SPEEDS.some(s => s.key === prefs.speed) ? prefs.speed : 'normal')
   const [fromYear, setFromYear] = useState(years[0])
   const [toYear, setToYear] = useState(years[years.length - 1])
+  const canFs = useMemo(fsSupported, [])
+  const [fullscreen, setFullscreen] = useState(canFs && !!prefs.fullscreen)
 
   const lo = Math.min(fromYear, toYear)
   const hi = Math.max(fromYear, toYear)
@@ -103,13 +119,13 @@ function SetupDialog({ photos, onStart, onClose }) {
   const willShow = count === 0 ? inRange.length : Math.min(count, inRange.length)
 
   const start = () => {
-    savePrefs({ count, order, speed })
+    savePrefs({ count, order, speed, fullscreen })
     let list = inRange
     if (order === 'desc') list = [...list].reverse()
     if (order === 'random') list = shuffleArray(list)
     if (count > 0) list = list.slice(0, count)
     if (list.length === 0) return
-    onStart(list, speed)
+    onStart(list, speed, fullscreen)
   }
 
   const chip = (active) => `px-3 py-1.5 text-xs rounded-full border transition-colors
@@ -182,6 +198,13 @@ function SetupDialog({ photos, onStart, onClose }) {
             </div>
           </div>
 
+          {canFs && (
+            <label className="flex items-center gap-2 text-sm text-ink-700 dark:text-ink-200 cursor-pointer">
+              <input type="checkbox" checked={fullscreen} onChange={(e) => setFullscreen(e.target.checked)} className="accent-indigo-600 w-4 h-4" />
+              全画面モードで始める
+            </label>
+          )}
+
           <p className="text-xs text-ink-500 dark:text-ink-400">
             {lo}年〜{hi}年の写真 {inRange.length}枚のうち、<strong className="text-ink-800 dark:text-ink-100">{willShow}枚</strong>を表示します
           </p>
@@ -204,7 +227,7 @@ function SetupDialog({ photos, onStart, onClose }) {
 // ============================================================
 // 全画面プレーヤー
 // ============================================================
-function Player({ slides, initialSpeed, profile, categories, onClose }) {
+function Player({ slides, initialSpeed, startFullscreen, profile, categories, onClose }) {
   const [index, setIndex] = useState(0)
   const [shown, setShown] = useState(null)   // 表示中の画像URL（読み込み完了したものだけ）
   const [prevShown, setPrevShown] = useState(null) // フェードアウト中の前の画像
@@ -215,6 +238,9 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
   const size = useMemo(screenImageSize, [])
   const touchX = useRef(null)
   const shownRef = useRef(null)
+  const rootRef = useRef(null)
+  const canFs = useMemo(fsSupported, [])
+  const [isFs, setIsFs] = useState(false)
   const hideTimer = useRef(null)
 
   const speed = SPEEDS.find(s => s.key === speedKey) || SPEEDS[1]
@@ -253,6 +279,23 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
     savePrefs({ ...loadPrefs(), speed: next })
   }
 
+  // 全画面の切り替え（Escや端末の操作で解除された場合も表示を合わせる）
+  const toggleFullscreen = useCallback(() => {
+    if (fsElement()) exitFullscreen()
+    else if (rootRef.current) enterFullscreen(rootRef.current)
+  }, [])
+  useEffect(() => {
+    const onChange = () => setIsFs(!!fsElement())
+    document.addEventListener('fullscreenchange', onChange)
+    document.addEventListener('webkitfullscreenchange', onChange)
+    if (startFullscreen && canFs && rootRef.current) enterFullscreen(rootRef.current)
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange)
+      document.removeEventListener('webkitfullscreenchange', onChange)
+      exitFullscreen() // スライドショーを閉じたら全画面も解除
+    }
+  }, [startFullscreen, canFs])
+
   // 操作がしばらく無いとボタン類を隠す
   const pokeUi = useCallback(() => {
     setUiVisible(true)
@@ -263,7 +306,8 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { if (!fsElement()) onClose() } // 全画面中のEscは全画面の解除だけ
+      else if (e.key === 'f' || e.key === 'F') { toggleFullscreen(); pokeUi() }
       else if (e.key === 'ArrowRight') { go(1); pokeUi() }
       else if (e.key === 'ArrowLeft') { go(-1); pokeUi() }
       else if (e.key === ' ') { e.preventDefault(); setPlaying(p => !p); pokeUi() }
@@ -275,7 +319,7 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = prevOverflow
     }
-  }, [go, onClose, pokeUi])
+  }, [go, onClose, pokeUi, toggleFullscreen])
 
   const birthYear = parseInt(profile?.birthYear)
   const age = birthYear && slide ? slide.year - birthYear : null
@@ -284,7 +328,8 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[60] bg-black select-none"
+      ref={rootRef}
+      className={`fixed inset-0 z-[60] bg-black select-none ${isFs && !uiVisible ? 'cursor-none' : ''}`}
       onMouseMove={pokeUi}
       onClick={pokeUi}
       onTouchStart={(e) => { touchX.current = e.touches[0].clientX; pokeUi() }}
@@ -324,10 +369,14 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
       {slide && (
         <div className="absolute bottom-0 inset-x-0 px-5 pb-20 sm:pb-6 pt-16 bg-gradient-to-t from-black/75 to-transparent pointer-events-none">
           <div className="max-w-3xl">
-            <p className="text-white/80 text-sm font-display">
-              {slide.year}年{slide.month ? `${slide.month}月` : ''}
-              {age !== null && age >= 0 ? `（${age}歳）` : ''}
-              {cat ? `　${cat.icon} ${cat.label}` : ''}
+            <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-1 font-display">
+              <span className="text-white text-2xl sm:text-4xl font-semibold tracking-wide">
+                {slide.year}年{slide.month ? `${slide.month}月` : ''}
+              </span>
+              {age !== null && age >= 0 && (
+                <span className="text-white text-xl sm:text-3xl font-semibold">（{age}歳）</span>
+              )}
+              {cat && <span className="text-white/75 text-sm sm:text-base">{cat.icon} {cat.label}</span>}
             </p>
             <p className="text-white text-lg sm:text-2xl font-display font-semibold leading-snug">{slide.title}</p>
             {slide.photoCount > 1 && <p className="text-white/50 text-xs mt-0.5">この出来事の写真 {slide.photoIdx + 1} / {slide.photoCount}</p>}
@@ -338,6 +387,12 @@ function Player({ slides, initialSpeed, profile, categories, onClose }) {
       {/* 操作ボタン */}
       <div className={`absolute top-3 right-3 flex items-center gap-2 transition-opacity duration-300 ${uiVisible ? 'opacity-100' : 'opacity-0'}`}>
         <span className="px-2.5 py-1 rounded-full bg-white/10 text-white/80 text-xs">{index + 1} / {slides.length}</span>
+        {canFs && (
+          <button type="button" onClick={(e) => { e.stopPropagation(); toggleFullscreen(); pokeUi() }} className={btn}
+            title={isFs ? '全画面を終了（F）' : '全画面モード（F）'}>
+            {isFs ? <Minimize size={18} /> : <Maximize size={18} />}
+          </button>
+        )}
         <button type="button" onClick={(e) => { e.stopPropagation(); onClose() }} className={btn} title="閉じる（Esc）">
           <X size={20} />
         </button>
@@ -395,13 +450,14 @@ export default function LifeSlideshow({ entries, profile, categories }) {
         <SetupDialog
           photos={photos}
           onClose={() => setSetupOpen(false)}
-          onStart={(slides, speed) => { setSetupOpen(false); setRun({ slides, speed }) }}
+          onStart={(slides, speed, fullscreen) => { setSetupOpen(false); setRun({ slides, speed, fullscreen }) }}
         />
       )}
       {run && (
         <Player
           slides={run.slides}
           initialSpeed={run.speed}
+          startFullscreen={run.fullscreen}
           profile={profile}
           categories={categories}
           onClose={() => setRun(null)}

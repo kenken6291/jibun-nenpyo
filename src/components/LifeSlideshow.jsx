@@ -16,6 +16,7 @@ const SPEEDS = [
   { key: 'fast', label: 'はやい', ms: 3000 },
 ]
 const COUNTS = [10, 30, 50, 100, 0] // 0 = すべて
+const PER_ENTRY = [0, 1, 2, 3, 5]    // v4.10.3: 1つの出来事あたりの上限（0 = 制限なし）
 const ORDERS = [
   { key: 'asc', label: '古い順', icon: ArrowUpWideNarrow },
   { key: 'desc', label: '新しい順', icon: ArrowDownWideNarrow },
@@ -106,6 +107,7 @@ function SetupDialog({ photos, onStart, onClose }) {
   const years = useMemo(() => [...new Set(photos.map(p => p.year))].sort((a, b) => a - b), [photos])
   const prefs = useMemo(loadPrefs, [])
   const [count, setCount] = useState(COUNTS.includes(prefs.count) ? prefs.count : 30)
+  const [perEntry, setPerEntry] = useState(PER_ENTRY.includes(prefs.perEntry) ? prefs.perEntry : 0)
   const [order, setOrder] = useState(ORDERS.some(o => o.key === prefs.order) ? prefs.order : 'asc')
   const [speed, setSpeed] = useState(SPEEDS.some(s => s.key === prefs.speed) ? prefs.speed : 'normal')
   const [fromYear, setFromYear] = useState(years[0])
@@ -115,11 +117,27 @@ function SetupDialog({ photos, onStart, onClose }) {
 
   const lo = Math.min(fromYear, toYear)
   const hi = Math.max(fromYear, toYear)
-  const inRange = photos.filter(p => p.year >= lo && p.year <= hi)
+  const inPeriod = photos.filter(p => p.year >= lo && p.year <= hi)
+  // 1つの出来事あたりの上限。古い順・新しい順は表紙から順に、ランダムは出来事の中からランダムに選ぶ
+  const inRange = useMemo(() => {
+    if (!perEntry) return inPeriod
+    const byEntry = new Map()
+    inPeriod.forEach(p => {
+      if (!byEntry.has(p.entryIdx)) byEntry.set(p.entryIdx, [])
+      byEntry.get(p.entryIdx).push(p)
+    })
+    const picked = new Set()
+    byEntry.forEach(list => {
+      const chosen = order === 'random' ? shuffleArray(list).slice(0, perEntry) : list.slice(0, perEntry)
+      chosen.forEach(p => picked.add(p.key))
+    })
+    return inPeriod.filter(p => picked.has(p.key))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photos, lo, hi, perEntry, order])
   const willShow = count === 0 ? inRange.length : Math.min(count, inRange.length)
 
   const start = () => {
-    savePrefs({ count, order, speed, fullscreen })
+    savePrefs({ count, perEntry, order, speed, fullscreen })
     let list = inRange
     if (order === 'desc') list = [...list].reverse()
     if (order === 'random') list = shuffleArray(list)
@@ -163,7 +181,7 @@ function SetupDialog({ photos, onStart, onClose }) {
           </div>
 
           <div>
-            <p className="text-xs font-medium text-ink-600 dark:text-ink-300 mb-1.5">枚数</p>
+            <p className="text-xs font-medium text-ink-600 dark:text-ink-300 mb-1.5">全体の枚数</p>
             <div className="flex flex-wrap gap-1.5">
               {COUNTS.map(c => (
                 <button key={c} type="button" onClick={() => setCount(c)} className={chip(count === c)}>
@@ -171,6 +189,22 @@ function SetupDialog({ photos, onStart, onClose }) {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <p className="text-xs font-medium text-ink-600 dark:text-ink-300 mb-1.5">1つの出来事あたりの枚数</p>
+            <div className="flex flex-wrap gap-1.5">
+              {PER_ENTRY.map(n => (
+                <button key={n} type="button" onClick={() => setPerEntry(n)} className={chip(perEntry === n)}>
+                  {n === 0 ? '制限なし' : `${n}枚まで`}
+                </button>
+              ))}
+            </div>
+            {perEntry > 0 && (
+              <p className="text-[11px] text-ink-400 mt-1">
+                {order === 'random' ? '各出来事の写真からランダムに選びます' : '各出来事の表紙（1枚目）から順に選びます'}
+              </p>
+            )}
           </div>
 
           <div>
@@ -206,7 +240,7 @@ function SetupDialog({ photos, onStart, onClose }) {
           )}
 
           <p className="text-xs text-ink-500 dark:text-ink-400">
-            {lo}年〜{hi}年の写真 {inRange.length}枚のうち、<strong className="text-ink-800 dark:text-ink-100">{willShow}枚</strong>を表示します
+            {lo}年〜{hi}年の写真 {inPeriod.length}枚{perEntry ? `（1出来事${perEntry}枚までで${inRange.length}枚）` : ''}のうち、<strong className="text-ink-800 dark:text-ink-100">{willShow}枚</strong>を表示します
           </p>
         </div>
 

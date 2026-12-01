@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Newspaper } from 'lucide-react'
 import VideoEmbed from './VideoEmbed.jsx'
 import EntryAttachments from './EntryAttachments.jsx'
 import { EntryPhotos } from './MediaViewer.jsx'
+import LifeSlideshow from './LifeSlideshow.jsx'
 
 function calcAge(year, profile) {
   if (!profile.birthYear || !year) return null
@@ -205,6 +206,9 @@ export default function Timeline({ profile, entries, categories, historicalEvent
               </span>
             )
           })}
+        </div>
+        <div className="mt-4">
+          <LifeSlideshow entries={entries} profile={profile} categories={categories} />
         </div>
       </div>
 

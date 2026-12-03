@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Plus, Pencil, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, Calendar, Video, Image as ImageIcon, X, Loader2, Globe, FileText, HardDrive, Star } from 'lucide-react'
+import { Plus, Pencil, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, User, Calendar, Video, Image as ImageIcon, X, Loader2, Globe, FileText, HardDrive, Star, Monitor } from 'lucide-react'
 import { parseVideoUrl } from '../utils/video.js'
 import VideoEmbed from './VideoEmbed.jsx'
 import { resizeImageFile, formatFileSize } from '../utils/imageResize.js'
@@ -7,6 +7,7 @@ import { dataApi } from '../utils/api.js'
 import { linkHost, formatBytes } from './EntryAttachments.jsx'
 import { getEntryPhotos, thumbImageUrl } from './MediaViewer.jsx'
 import DrivePhotoImport from './DrivePhotoImport.jsx'
+import LocalFolderPhotoImport from './LocalFolderPhotoImport.jsx'
 
 const MAX_LINKS = 5
 const MAX_FILES = 5
@@ -47,6 +48,7 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
   const [photoProgress, setPhotoProgress] = useState({ done: 0, total: 0 })
   const [photoError, setPhotoError] = useState('')
   const [driveOpen, setDriveOpen] = useState(false)
+  const [localOpen, setLocalOpen] = useState(false) // v4.11.0: パソコンのフォルダーから
   const [linkUrl, setLinkUrl] = useState('')
   const [linkTitle, setLinkTitle] = useState('')
   const [linkError, setLinkError] = useState('')
@@ -206,6 +208,11 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
   const handlePhotoSelect = async (e) => {
     const selected = Array.from(e.target.files || [])
     e.target.value = ''
+    await uploadLocalFiles(selected)
+  }
+
+  // 端末のファイル（File配列）を1枚ずつ縮小してアップロード
+  const uploadLocalFiles = async (selected) => {
     if (selected.length === 0) return
 
     setPhotoError('')
@@ -245,6 +252,22 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
     }
     setPhotoUploading(false)
     if (errorsList.length > 0) setPhotoError(errorsList.join('\n'))
+  }
+
+  // v4.11.0: パソコンのフォルダーから選んだ写真を取り込み
+  // parsed があれば（フォルダー名「1995年5月東北」など）年・月・出来事も入力する
+  const handleLocalFolderImport = async (files, parsed) => {
+    setLocalOpen(false)
+    if (parsed) {
+      setForm(f => ({
+        ...f,
+        year: parsed.year,
+        month: parsed.month ? String(parsed.month) : f.month,
+        title: parsed.title || f.title,
+      }))
+      setErrors(er => ({ ...er, year: undefined, title: parsed.title ? undefined : er.title }))
+    }
+    await uploadLocalFiles(files)
   }
 
   // v4.8: Googleドライブから選んだ写真を取り込み（数枚ずつGASへ送り、縮小コピーを保存）
@@ -598,6 +621,25 @@ export default function Editor({ profile, entries, editingEntry, onProfileChange
                 Googleドライブから追加（フォルダーごとOK）
               </button>
             )}
+            {form.photos.length < MAX_PHOTOS && !photoUploading && (
+              <button
+                type="button"
+                onClick={() => setLocalOpen(true)}
+                className="mt-2 hidden sm:flex items-center justify-center gap-2 w-full px-3 py-2.5 text-sm rounded-lg border border-dashed
+                  border-ink-300 dark:border-ink-600 text-ink-400 dark:text-ink-500 transition-colors
+                  hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400"
+              >
+                <Monitor size={14} />
+                パソコンのフォルダーから追加（年・月・出来事も自動入力）
+              </button>
+            )}
+            <LocalFolderPhotoImport
+              open={localOpen}
+              onClose={() => setLocalOpen(false)}
+              onImport={handleLocalFolderImport}
+              room={MAX_PHOTOS - form.photos.length}
+              allowAutofill={!editingEntry}
+            />
             <DrivePhotoImport
               open={driveOpen}
               onClose={() => setDriveOpen(false)}

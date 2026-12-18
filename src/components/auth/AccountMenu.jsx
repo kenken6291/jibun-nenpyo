@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { UserCircle, LogOut, Pencil, Check, X } from 'lucide-react'
+import { UserCircle, LogOut, Pencil, Check, X, KeyRound } from 'lucide-react'
 import { authApi } from '../../utils/api.js'
 import VersionInfo from '../VersionInfo.jsx'
+import PasswordChangeModal from './PasswordChangeModal.jsx'
 
 export default function AccountMenu({ session, onLogout, onNicknameChanged }) {
   const [open, setOpen] = useState(false)
@@ -9,6 +10,7 @@ export default function AccountMenu({ session, onLogout, onNicknameChanged }) {
   const [nicknameInput, setNicknameInput] = useState(session.nickname)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [pwOpen, setPwOpen] = useState(false) // v4.12: パスワード変更ダイアログ
 
   const handleSaveNickname = async () => {
     setError('')
@@ -63,6 +65,15 @@ export default function AccountMenu({ session, onLogout, onNicknameChanged }) {
                 </button>
               </div>
               <button
+                onClick={() => { setOpen(false); setPwOpen(true) }}
+                className="w-full flex items-center justify-center gap-1.5 py-2 mb-2 rounded-lg text-xs
+                  text-ink-700 dark:text-ink-200 border border-ink-200 dark:border-ink-600
+                  hover:bg-ink-50 dark:hover:bg-ink-700 transition-colors"
+              >
+                <KeyRound size={13} />
+                パスワードを変更
+              </button>
+              <button
                 onClick={onLogout}
                 className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs
                   text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800
@@ -106,6 +117,14 @@ export default function AccountMenu({ session, onLogout, onNicknameChanged }) {
             </div>
           )}
         </div>
+      )}
+
+      {pwOpen && (
+        <PasswordChangeModal
+          session={session}
+          onClose={() => setPwOpen(false)}
+          onSessionExpired={() => { setPwOpen(false); onLogout() }}
+        />
       )}
     </div>
   )

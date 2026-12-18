@@ -40,6 +40,9 @@ export const authApi = {
   login: (email, password, agreedToTerms) => callApi('login', { email, password, agreedToTerms }),
   changePassword: (email, currentPassword, newPassword) =>
     callApi('changePassword', { email, currentPassword, newPassword }),
+  // v4.12: ログイン中のパスワード変更（アカウントメニューから）
+  updatePassword: (sessionToken, currentPassword, newPassword) =>
+    callApi('updatePassword', { sessionToken, currentPassword, newPassword }),
   forgotPassword: (email) => callApi('forgotPassword', { email }),
   validateSession: (sessionToken) => callApi('validateSession', { sessionToken }),
   updateNickname: (sessionToken, newNickname) => callApi('updateNickname', { sessionToken, newNickname }),

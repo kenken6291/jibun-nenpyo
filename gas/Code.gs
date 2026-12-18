@@ -29,6 +29,9 @@
  *       importDrivePhotos で選ばれた画像を縮小コピーして会員の写真フォルダーへ保存する。
  *       取り込めるのは共有設定が「リンクを知っている全員」になっている写真・フォルダーのみ。
  *       ※ UrlFetchApp を新たに使うため、更新後に一度エディタで関数を実行して権限を承認すること。
+ * v4.12: ログイン中にアカウントメニューからパスワードを変更できるように（updatePassword）。
+ *       sessionToken で本人確認＋現在のパスワードを確認して変更。変更後は他の端末のログインを解除し、
+ *       登録メールアドレスへ「パスワード変更のお知らせ」を送信。シートの列の追加は不要。
  * v4.10: 年表全体の写真スライドショー（枚数・期間・古い順/新しい順/ランダム・速度3段階）。画面側のみの変更。
  * v4.9.2: Googleドライブの曲が再生できない不具合を修正。ブラウザはドライブのダウンロード用リンクを
  *         直接再生できないことがあるため、getAudio で曲データを返し、画面側で再生する方式に変更。
@@ -74,8 +77,8 @@
 // ==========================================================
 // サーバー（GAS）のバージョン。フロント側 src/config.js の APP_VERSION と揃える。
 // 画面のバージョン情報で両者が違うと「再デプロイ忘れ」の警告が出ます。
-const APP_VERSION = '4.11.0';
-const APP_UPDATED = '2026-12-03';
+const APP_VERSION = '4.12.0';
+const APP_UPDATED = '2026-12-19';
 
 const SHEET_USERS = 'Users';
 const SHEET_SESSIONS = 'Sessions';
@@ -181,6 +184,8 @@ function doPost(e) {
         return jsonResponse(handleLogin(body));
       case 'changePassword':
         return jsonResponse(handleChangePassword(body));
+      case 'updatePassword':
+        return jsonResponse(handleUpdatePassword(body));
       case 'forgotPassword':
         return jsonResponse(handleForgotPassword(body));
       case 'validateSession':
@@ -354,6 +359,87 @@ function handleChangePassword(body) {
 
   const token = createSession(email);
   return { success: true, sessionToken: token, nickname: row.nickname };
+}
+
+// v4.12: ログイン中のパスワード変更（アカウントメニューから）
+function handleUpdatePassword(body) {
+  const session = requireSession(body.sessionToken);
+  if (!session) return { success: false, error: 'セッションが無効です。再度ログインしてください。' };
+
+  const email = session.email;
+  const currentPassword = body.currentPassword || '';
+  const newPassword = body.newPassword || '';
+
+  if (!currentPassword || !newPassword) {
+    return { success: false, error: '現在のパスワードと新しいパスワードを入力してください' };
+  }
+  const pwError = validatePasswordStrength(newPassword);
+  if (pwError) return { success: false, error: pwError };
+  if (newPassword === currentPassword) {
+    return { success: false, error: '現在のパスワードとは異なるパスワードを設定してください' };
+  }
+
+  if (isLockedOut(email)) {
+    return { success: false, error: '試行回数が上限に達しました。しばらく時間をおいて再度お試しください。' };
+  }
+
+  const sheet = getSheet(SHEET_USERS);
+  const rowIdx = findUserRow(sheet, email);
+  if (rowIdx === -1) return { success: false, error: 'ユーザーが見つかりません' };
+
+  const row = getUserRowValues(sheet, rowIdx);
+  if (hashPassword(currentPassword, row.salt) !== row.passwordHash) {
+    registerLoginFail(email);
+    return { success: false, error: '現在のパスワードが正しくありません' };
+  }
+  clearLoginFail(email);
+
+  const newSalt = Utilities.getUuid();
+  sheet.getRange(rowIdx, USERS_COL.passwordHash).setValue(hashPassword(newPassword, newSalt));
+  sheet.getRange(rowIdx, USERS_COL.salt).setValue(newSalt);
+  sheet.getRange(rowIdx, USERS_COL.mustChangePassword).setValue(false);
+  sheet.getRange(rowIdx, USERS_COL.updatedAt).setValue(new Date());
+
+  // 今使っている端末以外のログインを解除
+  const signedOut = deleteOtherSessions(email, body.sessionToken);
+
+  // 本人へのお知らせ（送信に失敗しても変更自体は成功扱い）
+  try {
+    sendMail(
+      email,
+      '【人生の棚卸し年表】パスワード変更のお知らせ',
+      [
+        row.nickname + ' 様',
+        '',
+        '人生の棚卸し年表のパスワードが変更されました。',
+        '日時：' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm'),
+        '',
+        'お心当たりがない場合は、ログイン画面の「パスワードを忘れた方」から',
+        '仮パスワードを再発行し、パスワードを設定し直してください。',
+        '',
+        '――――――――――',
+        getSenderName(),
+      ].join('\n')
+    );
+  } catch (err) {
+    console.error(err);
+  }
+
+  return { success: true, signedOutOthers: signedOut };
+}
+
+// 指定メールアドレスのセッションのうち、keepToken 以外を削除して件数を返す
+function deleteOtherSessions(email, keepToken) {
+  const sheet = getSheet(SHEET_SESSIONS);
+  const data = sheet.getDataRange().getValues();
+  let count = 0;
+  for (let i = data.length - 1; i >= 1; i--) {
+    if (normalizeEmail(data[i][1]) === email && data[i][0] !== keepToken) {
+      sheet.deleteRow(i + 1);
+      count++;
+    }
+  }
+  return count;
 }
 
 function handleForgotPassword(body) {
